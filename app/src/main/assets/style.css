@@ -15,7 +15,7 @@
 html, body, #app { width: 100%; height: 100%; margin: 0; overflow: hidden; }
 body { background: var(--room); color: var(--ink); }
 button { font: inherit; }
-button:focus-visible { outline: 2px solid #fff; outline-offset: -3px; }
+button:focus-visible, .button:focus-visible { outline: 2px solid #fff; outline-offset: -3px; }
 h1, h2, p { margin: 0; }
 h1, h2 { font-family: Georgia, 'Times New Roman', serif; font-weight: 400; }
 [hidden] { display: none !important; }
@@ -37,6 +37,7 @@ h1, h2 { font-family: Georgia, 'Times New Roman', serif; font-weight: 400; }
   -webkit-tap-highlight-color: transparent;
 }
 .button:active { background: #ffffff25; }
+a.button { text-decoration: none; }
 .button:disabled { opacity: .42; cursor: default; }
 .button.primary { color: #242017; background: var(--gold); border-color: var(--gold); font-weight: 650; }
 .button.primary:active { background: #fff0d3; }
@@ -180,6 +181,8 @@ h1, h2 { font-family: Georgia, 'Times New Roman', serif; font-weight: 400; }
 .dialog-content h3:not(:first-child) { margin-top: 12px; }
 .dialog-content .credit-url { display: block; font-size: .77rem; overflow-wrap: anywhere; user-select: text; }
 .dialog-content > p + p { margin-top: 6px; }
+.dialog-content a { color: var(--gold); }
+.dialog-content a:focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
 .setting-row {
   display: flex;
   justify-content: space-between;

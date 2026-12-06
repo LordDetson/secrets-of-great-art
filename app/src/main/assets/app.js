@@ -45,6 +45,12 @@
     return control;
   }
 
+  function link(label, url, className = '') {
+    const anchor = element('a', className, label);
+    anchor.setAttribute('href', url);
+    return anchor;
+  }
+
   function episode() {
     return content.episodes[session.state.episode];
   }
@@ -201,7 +207,7 @@
       if (pressedBackdrop && event.target === dialog) onDismiss();
       pressedBackdrop = false;
     });
-    const focusable = panel.querySelectorAll('button:not(:disabled)');
+    const focusable = panel.querySelectorAll('button:not(:disabled), a[href]');
     dialog.addEventListener('keydown', event => {
       if (event.key !== 'Tab') return;
       const first = focusable[0];
@@ -212,7 +218,7 @@
       }
     });
     root.append(dialog);
-    focusable[0].focus();
+    panel.querySelector('button:not(:disabled)').focus();
   }
 
   function confirmRestart() {
@@ -239,8 +245,12 @@
     const license = element('p', '', 'Лицензия музыки · CC BY 4.0');
     license.append(element('span', 'credit-url', 'https://creativecommons.org/licenses/by/4.0/'));
     const edits = element('p', '', 'Записи обрезаны, выровнены по громкости и преобразованы в Ogg Vorbis. В игре композиции сменяют друг друга плавно.');
+    const source = element('p');
+    source.append(link('Исходный код на GitHub', 'https://github.com/LordDetson/secrets-of-great-art'));
     const body = element('div', 'dialog-content');
-    body.append(element('h3', '', 'Музыка'), music, license, edits,
+    body.append(element('h3', '', 'Игра с открытым исходным кодом'),
+      element('p', '', 'Исходный код распространяется по лицензии GNU GPL версии 3 или более поздней.'), source,
+      element('h3', '', 'Музыка'), music, license, edits,
       element('h3', '', 'Иллюстрации'), artwork, note);
     showDialog('Об игре', body, [button('Закрыть', dismissDialog)]);
   }
@@ -313,7 +323,8 @@
   function home() {
     const controls = [button(session.hasSave ? 'Продолжить' : 'Начать', start, 'primary')];
     if (session.hasSave) controls.push(button('Начать заново', confirmRestart));
-    controls.push(button('Настройки', settings), button('Об игре', credits));
+    controls.push(button('Настройки', settings), button('Об игре', credits),
+      link('Поддержать автора', 'https://lorddetson.github.io/?lang=ru', 'button'));
     return editorial({
       label: content.subtitle,
       heading: content.title,

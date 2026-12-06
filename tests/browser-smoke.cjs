@@ -89,6 +89,31 @@ async function play(client, url) {
   const { call, evaluate } = client;
   const click = label => evaluate(
     `Array.from(document.querySelectorAll('button')).find(button => button.textContent === ${JSON.stringify(label)}).click()`);
+  const supportLink = () => evaluate(`(() => {
+    const link = document.querySelector('.home .editorial-actions a');
+    const box = link?.getBoundingClientRect();
+    return link && [link.textContent, link.getAttribute('href'), link.hasAttribute('target'),
+      link.matches('.button:not(.primary)'), box.width >= 48 && box.height >= 48
+        && box.left >= 0 && box.top >= 0 && box.right <= innerWidth && box.bottom <= innerHeight];
+  })()`);
+  const expectedSupport = ['Поддержать автора', 'https://lorddetson.github.io/?lang=ru', false, true, true];
+  const verifyAboutLink = async () => {
+    assert.deepEqual(await evaluate(`(() => {
+      const body = document.querySelector('.dialog-content');
+      const link = body.querySelector('a');
+      return link && [link.textContent, link.getAttribute('href'), link.hasAttribute('target'),
+        Boolean(link.compareDocumentPosition(body.querySelector('ul')) & Node.DOCUMENT_POSITION_FOLLOWING),
+        body.textContent.includes('Игра с открытым исходным кодом'),
+        body.textContent.includes('GNU GPL версии 3 или более поздней')];
+    })()`), ['Исходный код на GitHub', 'https://github.com/LordDetson/secrets-of-great-art',
+      false, true, true, true]);
+  };
+  const tab = async (modifiers = 0) => {
+    for (const type of ['keyDown', 'keyUp']) {
+      await call('Input.dispatchKeyEvent', { type, key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, modifiers });
+    }
+  };
+  const focused = () => evaluate('document.activeElement.textContent');
   const heading = () => evaluate('document.querySelector("h1")?.textContent');
   const progress = () => evaluate('document.querySelector(".progress").textContent');
   const saved = () => evaluate('JSON.parse(localStorage.getItem("mock-native-progress"))');
@@ -203,7 +228,19 @@ async function play(client, url) {
   assert.equal(await heading(), 'Секреты великого искусства');
   assert.equal(await evaluate('GAME_CONTENT.episodes.length'), 100);
   assert.equal(await evaluate('GAME_CONTENT.chapters.length'), 10);
+  assert.deepEqual(await supportLink(), expectedSupport);
+  await evaluate(`Array.from(document.querySelectorAll('button')).find(button => button.textContent === 'Об игре').focus()`);
   await click('Об игре');
+  await verifyAboutLink();
+  assert.equal(await focused(), 'Закрыть');
+  await tab();
+  assert.equal(await focused(), 'Исходный код на GitHub');
+  await tab();
+  assert.equal(await focused(), 'Закрыть');
+  await tab(8);
+  assert.equal(await focused(), 'Исходный код на GitHub');
+  await tab(8);
+  assert.equal(await focused(), 'Закрыть');
   const credits = await evaluate(`(() => {
     const body = document.querySelector('.dialog-content');
     body.scrollTop = body.scrollHeight;
@@ -219,6 +256,7 @@ async function play(client, url) {
     assert.ok(credits.text.includes(value), value);
   }
   await click('Закрыть');
+  assert.equal(await focused(), 'Об игре');
   await sleepUntil(() => evaluate('globalThis.decodedAudio.length === 4 && globalThis.audioEvents.length === 2'));
   const decoded = await evaluate('Object.fromEntries(globalThis.decodedAudio.map(item => [item.name, item]))');
   const second = await evaluate('audioEvents[1]');
@@ -573,8 +611,14 @@ async function play(client, url) {
   await tap(finalClue, 1, finalSize);
   await sleepUntil(() => evaluate('document.querySelector("h1")?.textContent === "Имя в альбоме"'));
   assert.equal(await heading(), 'Имя в альбоме');
+  await click('Об игре');
+  await verifyAboutLink();
+  await click('Закрыть');
   assert.equal((await saved()).episode, 99);
   await loadHome();
+  await call('Emulation.setDeviceMetricsOverride', { width: 520, height: 270, deviceScaleFactor: 2, mobile: true });
+  assert.deepEqual(await supportLink(), expectedSupport);
+  await call('Emulation.setDeviceMetricsOverride', { width: 780, height: 350, deviceScaleFactor: 2, mobile: true });
   await click('Продолжить');
   assert.equal(await heading(), 'Имя в альбоме');
   await click('В меню');

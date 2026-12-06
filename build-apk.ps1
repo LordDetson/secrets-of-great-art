@@ -32,6 +32,7 @@ New-Item -ItemType Directory -Path $stage | Out-Null
 try {
     $stagedSource = Join-Path $stage 'source'
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'app/src/main') -Destination $stagedSource -Recurse
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'LICENSE') -Destination $stagedSource
     $classes = Join-Path $stage 'classes'
     $dex = Join-Path $stage 'dex'
     New-Item -ItemType Directory -Path $classes, $dex | Out-Null
@@ -44,7 +45,8 @@ try {
     Invoke-BuildTool $aapt2 @('compile', '--dir', (Join-Path $stagedSource 'res'), '-o', $resources)
     Invoke-BuildTool $aapt2 @('link', '-o', $unsigned, '-I', $androidJar,
         '--manifest', (Join-Path $stagedSource 'AndroidManifest.xml'), $resources)
-    Invoke-BuildTool $jar @('--update', '--file', $unsigned, '-C', $stagedSource, 'assets')
+    Invoke-BuildTool $jar @('--update', '--file', $unsigned, '-C', $stagedSource, 'assets',
+        '-C', $stagedSource, 'LICENSE')
 
     $javaSources = @(Get-ChildItem -LiteralPath (Join-Path $stagedSource 'java') -Filter '*.java' -File -Recurse)
     Invoke-BuildTool $javac (@('-encoding', 'UTF-8', '--release', '8', '-classpath', $androidJar, '-d', $classes) +

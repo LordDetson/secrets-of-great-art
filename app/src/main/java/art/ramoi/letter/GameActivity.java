@@ -2,7 +2,9 @@ package art.ramoi.letter;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Insets;
@@ -21,6 +23,7 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
+import android.widget.Toast;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -175,7 +178,24 @@ public final class GameActivity extends Activity {
 
         @Override
         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+            final Uri uri = request.getUrl();
+            if (ExternalLinks.allows(uri.toString(), request.getMethod(), request.isForMainFrame(),
+                    request.hasGesture(), request.isRedirect())) {
+                openInBrowser(uri);
+            }
             return true;
+        }
+    }
+
+    private void openInBrowser(Uri uri) {
+        final Intent browser = new Intent(Intent.ACTION_VIEW, Uri.fromParts("http", "", null))
+            .addCategory(Intent.CATEGORY_BROWSABLE);
+        final Intent link = new Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE);
+        link.setSelector(browser);
+        try {
+            startActivity(link);
+        } catch (ActivityNotFoundException ignored) {
+            Toast.makeText(this, "Не удалось открыть браузер.", Toast.LENGTH_SHORT).show();
         }
     }
 
