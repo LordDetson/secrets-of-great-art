@@ -111,8 +111,10 @@ async function play(client, url) {
   await call('Page.enable');
   await call('Page.addScriptToEvaluateOnNewDocument', { source: `
     globalThis.audioEvents = [];
+    globalThis.audioStarts = {};
     globalThis.decodedAudio = [];
     globalThis.audioGains = [];
+    globalThis.testAudioClockReads = 0;
     const encodedSounds = new WeakMap();
     const decodedSounds = new WeakMap();
     const load = globalThis.fetch;
@@ -134,6 +136,10 @@ async function play(client, url) {
         super();
         globalThis.testAudioContext = this;
       }
+      get currentTime() {
+        globalThis.testAudioClockReads++;
+        return globalThis.testAudioTime ?? super.currentTime;
+      }
       async decodeAudioData(bytes) {
         const sound = await super.decodeAudioData(bytes);
         const name = encodedSounds.get(bytes);
@@ -146,7 +152,9 @@ async function play(client, url) {
         const start = source.start.bind(source);
         source.start = (...args) => {
           start(...args);
-          globalThis.audioEvents.push(decodedSounds.get(source.buffer));
+          const name = decodedSounds.get(source.buffer);
+          globalThis.audioEvents.push(name);
+          globalThis.audioStarts[name] = args[0];
         };
         return source;
       }
@@ -166,12 +174,14 @@ async function play(client, url) {
       }
     };
     globalThis.rejectProgressCommit = false;
+    globalThis.rejectAudioSettingsCommit = false;
     globalThis.rejectDestinationCommit = false;
     globalThis.testCommits = [];
     globalThis.LetterProgress = {
       load: () => localStorage.getItem('mock-native-progress'),
       loadAudioSettings: () => Number(localStorage.getItem('mock-native-audio') ?? 3),
       commitAudioSettings(flags) {
+        if (globalThis.rejectAudioSettingsCommit) return false;
         localStorage.setItem('mock-native-audio', String(flags));
         return true;
       },
@@ -211,34 +221,62 @@ async function play(client, url) {
   await click('Закрыть');
   await sleepUntil(() => evaluate('globalThis.decodedAudio.length === 4 && globalThis.audioEvents.length === 2'));
   const decoded = await evaluate('Object.fromEntries(globalThis.decodedAudio.map(item => [item.name, item]))');
-  assert.deepEqual(Object.keys(decoded).sort(), ['01', '02', 'found', 'page']);
+  const second = await evaluate('audioEvents[1]');
+  assert.match(second, /^(0[2-9]|10)$/);
+  assert.deepEqual(Object.keys(decoded).sort(), ['01', second, 'found', 'page']);
   assert.equal(decoded['01'].type, 'offline');
   assert.equal(decoded['01'].sampleRate, 24000);
   assert.ok(decoded['01'].duration >= 100);
+  assert.equal(decoded[second].type, 'offline');
+  assert.equal(decoded[second].sampleRate, 24000);
   assert.equal(decoded.page.type, 'live');
   assert.equal(decoded.found.type, 'live');
   assert.equal(await cues('01'), 1);
-  assert.equal(await cues('02'), 1);
+  assert.equal(await cues(second), 1);
   await evaluate('setGalleryAudioForeground(false)');
   await sleepUntil(() => evaluate('globalThis.testAudioContext.state === "suspended"'));
   await evaluate('setGalleryAudioForeground(true)');
   await sleepUntil(() => evaluate('globalThis.testAudioContext.state === "running"'));
   assert.equal(await cues('01'), 1);
-  assert.equal(await cues('02'), 1);
+  assert.equal(await cues(second), 1);
   const toggle = label => evaluate(`document.querySelector('[role=switch][aria-label="${label}"]').click()`);
   const enabled = label => evaluate(`document.querySelector('[role=switch][aria-label="${label}"]').getAttribute('aria-checked') === 'true'`);
+  const nowPlaying = () => evaluate('document.querySelector(".current-track").textContent');
+  const secondTitle = await evaluate(`GAME_CONTENT.music.find(track => track.asset.endsWith('/${second}.ogg')).title`);
   await click('Настройки');
   assert.equal(await enabled('Музыка'), true);
   assert.equal(await enabled('Звуки'), true);
+  await sleepUntil(async () => (await nowPlaying()) === 'First Snow · Scott Buckley');
+  assert.equal(await evaluate('getComputedStyle(document.querySelector(".current-track")).userSelect'), 'text');
+  const clockReads = await evaluate(`(() => {
+    globalThis.testAudioTime = audioStarts['${second}'] + 2.9;
+    return globalThis.testAudioClockReads;
+  })()`);
+  await sleepUntil(() => evaluate(`globalThis.testAudioClockReads > ${clockReads}`));
+  assert.equal(await nowPlaying(), 'First Snow · Scott Buckley');
+  await evaluate(`globalThis.testAudioTime = audioStarts['${second}'] + 3`);
+  await sleepUntil(async () => (await nowPlaying()) === `${secondTitle} · Scott Buckley`);
+  await evaluate('globalThis.rejectAudioSettingsCommit = true');
+  await toggle('Музыка');
+  assert.equal(await enabled('Музыка'), true);
+  assert.ok(await evaluate('document.querySelector(".settings-status").textContent.includes("Не удалось сохранить")'));
+  assert.equal(await nowPlaying(), `${secondTitle} · Scott Buckley`);
+  await evaluate('globalThis.rejectAudioSettingsCommit = false');
   await toggle('Музыка');
   assert.equal(await evaluate('audioGains[0].gain.value'), 0);
   assert.equal(await enabled('Звуки'), true);
+  assert.equal(await nowPlaying(), 'Музыка не играет');
+  await toggle('Музыка');
+  assert.equal(await nowPlaying(), `${secondTitle} · Scott Buckley`);
+  await evaluate('delete globalThis.testAudioTime');
+  await toggle('Музыка');
   await click('Закрыть');
   await call('Page.reload');
   await sleepUntil(heading, true);
   await click('Настройки');
   assert.equal(await enabled('Музыка'), false);
   assert.equal(await enabled('Звуки'), true);
+  assert.equal(await nowPlaying(), 'Музыка не играет');
   await toggle('Звуки');
   assert.equal(await enabled('Музыка'), false);
   await toggle('Музыка');

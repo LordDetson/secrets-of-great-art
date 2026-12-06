@@ -190,6 +190,8 @@ h1, h2 { font-family: Georgia, 'Times New Roman', serif; font-weight: 400; }
 }
 .setting-row .audio-switch { min-width: 88px; }
 .audio-switch[aria-checked="true"] { color: var(--room); background: var(--gold); }
+.current-track { margin: 4px 0; overflow-wrap: anywhere; }
+.current-track.playing { user-select: text; }
 .settings-status:empty { display: none; }
 .settings-status { margin-top: 7px; }
 .dialog p, .dialog li { color: var(--muted); line-height: 1.3; }

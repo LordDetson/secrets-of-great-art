@@ -2,10 +2,13 @@
   'use strict';
 
   const musicVolume = 0.45;
+  const maxCrossfade = 6;
+  const fadeIn = Float32Array.from({ length: 129 }, (_, index) => Math.sin(index * Math.PI / 256));
+  const fadeOut = fadeIn.slice().reverse();
   const volume = { page: 0.84, found: 0.77 };
   const cueLifetimes = { page: 450, found: 550 };
   const maxPendingCues = 8;
-  const silent = { play() {}, unlock() {}, setForeground() {}, clearPending() {}, applySettings() {} };
+  const silent = { play() {}, unlock() {}, setForeground() {}, clearPending() {}, applySettings() {}, getCurrentTrack: () => null };
   const settingsKey = 'letter-under-frame.audio';
 
   function createSettings(bridge, storage) {
@@ -37,66 +40,141 @@
     };
   }
 
-  function createPlaylist(context, assets, load) {
+  function createPlaylist(context, tracks, load, random = Math.random) {
     const output = context.createGain();
     output.gain.value = musicVolume;
     output.connect(context.destination);
     const failed = new Set();
+    let remaining = [];
+    let firstRound = true;
+    let lastStarted;
+    let enabled = true;
     let current;
     let next;
 
-    function fetchSlot(index) {
+    function chooseTrack() {
+      if (!remaining.length) {
+        remaining = tracks.map((_, index) => index).filter(index => !failed.has(index));
+        const first = firstRound ? 1 : 0;
+        firstRound = false;
+        for (let index = remaining.length - 1; index > first; index--) {
+          const other = first + Math.floor(random() * (index - first + 1));
+          [remaining[index], remaining[other]] = [remaining[other], remaining[index]];
+        }
+      }
+      if (remaining[0] === lastStarted && remaining.length > 1) {
+        const alternate = 1 + Math.floor(random() * (remaining.length - 1));
+        [remaining[0], remaining[alternate]] = [remaining[alternate], remaining[0]];
+      }
+      return remaining.shift();
+    }
+
+    function discard(slot) {
+      failed.add(slot.index);
+      if (slot === current) current = null;
+      if (slot === next) next = null;
+      ensure();
+    }
+
+    function fetchSlot() {
+      const index = chooseTrack();
+      if (index === undefined) return null;
       const slot = { index };
-      Promise.resolve().then(() => load(assets[index], true)).then(buffer => {
-        if (!(buffer.duration > 0)) throw new Error('Empty music segment.');
+      Promise.resolve().then(() => load(tracks[index].asset, true)).then(buffer => {
+        if (!Number.isFinite(buffer?.duration) || buffer.duration <= 0) {
+          discard(slot);
+          return;
+        }
         slot.buffer = buffer;
         ensure();
-      }).catch(() => {
-        failed.add(slot.index);
-        ensure();
-      });
+      }, () => discard(slot));
       return slot;
     }
 
-    function following(index) {
-      for (let offset = 1; offset <= assets.length; offset++) {
-        const candidate = (index + offset) % assets.length;
-        if (!failed.has(candidate)) return fetchSlot(candidate);
+    function schedule(slot, previous, crossfade = true) {
+      const { duration } = slot.buffer;
+      const now = context.currentTime;
+      let start = now + (lastStarted === undefined ? 0.04 : 0);
+      let overlap = 0;
+      if (previous && now < previous.end) {
+        const fadeLength = crossfade ? Math.min(maxCrossfade, previous.duration / 2, duration / 2) : 0;
+        start = Math.max(now, previous.fadeInEnd, previous.end - fadeLength);
+        overlap = previous.end - start;
       }
-      return null;
-    }
-
-    function schedule(slot, time) {
-      if (!slot?.buffer) return;
-      const source = context.createBufferSource();
-      source.buffer = slot.buffer;
-      source.connect(output);
-      const when = Math.max(time, context.currentTime);
-      slot.end = when + slot.buffer.duration;
-      slot.buffer = null;
+      let source;
+      let gain;
+      let schedulingFade = false;
+      let started = false;
+      try {
+        source = context.createBufferSource();
+        gain = context.createGain();
+        source.buffer = slot.buffer;
+        source.connect(gain);
+        if (overlap > 0) {
+          schedulingFade = true;
+          gain.gain.setValueCurveAtTime(fadeIn, start, overlap);
+          schedulingFade = false;
+        }
+        source.start(start);
+        started = true;
+        if (overlap > 0) {
+          schedulingFade = true;
+          previous.gain.gain.setValueCurveAtTime(fadeOut, start, overlap);
+          schedulingFade = false;
+        }
+        gain.connect(output);
+      } catch {
+        source?.disconnect();
+        gain?.disconnect();
+        if (started) {
+          try { source.stop(); } catch { /* The disconnected source cannot play. */ }
+        }
+        // The audio engine can clamp a late curve into the next fade window.
+        if (schedulingFade) return schedule(slot, previous, false);
+        discard(slot);
+        return false;
+      }
+      Object.assign(slot, {
+        start, duration, gain, end: start + duration,
+        fadeInEnd: start + overlap, displayFrom: start + overlap / 2, buffer: null
+      });
+      lastStarted = slot.index;
       source.onended = () => {
         source.onended = null;
         source.disconnect();
+        gain.disconnect();
+        slot.ended = true;
         if (slot !== current) return;
-        current = next;
+        current = next?.ended ? null : next;
         next = null;
         ensure();
       };
-      source.start(when);
+      return true;
     }
 
     function ensure() {
-      if (!assets.length || context.state !== 'running') return;
-      if (!current) current = following(-1);
-      else if (failed.has(current.index)) current = following(current.index);
+      if (context.state !== 'running') return;
+      if (!current) current = fetchSlot();
       if (!current) return;
-      schedule(current, context.currentTime + 0.04);
+      if (current.buffer && !schedule(current)) return;
       if (current.end === undefined) return;
-      if (!next || failed.has(next.index)) next = following(next?.index ?? current.index);
-      schedule(next, current.end);
+      if (!next) next = fetchSlot();
+      if (next?.buffer) schedule(next, current);
     }
 
-    return { ensure, setEnabled: enabled => { output.gain.value = enabled ? musicVolume : 0; } };
+    function getCurrentTrack() {
+      if (!enabled || context.state !== 'running') return null;
+      const now = context.currentTime;
+      const active = now >= next?.displayFrom ? next : current;
+      return now >= active?.start && now < active.end ? tracks[active.index] : null;
+    }
+
+    function setEnabled(value) {
+      enabled = value;
+      output.gain.value = enabled ? musicVolume : 0;
+    }
+
+    return { ensure, getCurrentTrack, setEnabled };
   }
 
   function createSound(context, load, initiallyForeground = true, now = () => performance.now(), playlist) {
@@ -216,6 +294,10 @@
       }
     }
 
+    function getCurrentTrack() {
+      return foreground ? playlist?.getCurrentTrack() ?? null : null;
+    }
+
     context.addEventListener('statechange', onStateChange);
     for (const name of Object.keys(volume)) {
       Promise.resolve().then(() => load(name)).then(buffer => {
@@ -224,7 +306,7 @@
       }).catch(() => {});
     }
     unlock();
-    return { play, unlock, setForeground, clearPending, applySettings };
+    return { play, unlock, setForeground, clearPending, applySettings, getCurrentTrack };
   }
 
   function createLoader(context, OfflineContext, request = fetch) {
@@ -247,7 +329,7 @@
       const context = new Context();
       const OfflineContext = globalThis.OfflineAudioContext || globalThis.webkitOfflineAudioContext;
       const load = createLoader(context, OfflineContext);
-      const playlist = createPlaylist(context, tracks.map(track => track.asset), load);
+      const playlist = createPlaylist(context, tracks, load);
       let nativeForeground = true;
       let pageVisible = true;
       const sound = createSound(context, name => load(`audio/${name}.ogg`), !document.hidden, undefined, playlist);

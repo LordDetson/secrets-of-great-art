@@ -22,6 +22,7 @@
   let priorFocus;
   let pageTurn;
   let dismissActiveDialog;
+  let trackUpdateTimer;
   let completion;
   let nativeForeground = true;
   let pageVisible = true;
@@ -173,6 +174,7 @@
 
   function dismissDialog() {
     if (!dialog) return;
+    clearInterval(trackUpdateTimer);
     dialog.remove();
     dialog = null;
     if (priorFocus instanceof HTMLElement) priorFocus.focus();
@@ -236,7 +238,7 @@
     }
     const license = element('p', '', 'Лицензия музыки · CC BY 4.0');
     license.append(element('span', 'credit-url', 'https://creativecommons.org/licenses/by/4.0/'));
-    const edits = element('p', '', 'Записи соединены плавными переходами, выровнены по громкости и преобразованы в Ogg Vorbis.');
+    const edits = element('p', '', 'Записи обрезаны, выровнены по громкости и преобразованы в Ogg Vorbis. В игре композиции сменяют друг друга плавно.');
     const body = element('div', 'dialog-content');
     body.append(element('h3', '', 'Музыка'), music, license, edits,
       element('h3', '', 'Иллюстрации'), artwork, note);
@@ -245,6 +247,17 @@
 
   function settings() {
     const body = element('div', 'dialog-content');
+    const currentTrack = element('p', 'current-track');
+    currentTrack.setAttribute('aria-live', 'polite');
+    function updateTrack() {
+      const track = sound.getCurrentTrack();
+      const text = track ? `${track.title} · ${track.artist}` : 'Музыка не играет';
+      if (currentTrack.textContent !== text) {
+        currentTrack.textContent = text;
+        currentTrack.classList.toggle('playing', Boolean(track));
+      }
+    }
+
     const status = element('p', 'settings-status');
     status.setAttribute('role', 'status');
     for (const [key, name] of [['music', 'Музыка'], ['effects', 'Звуки']]) {
@@ -260,6 +273,7 @@
         if (audioSettings.set(key, !audioSettings.value[key])) {
           sound.applySettings(audioSettings.value);
           update();
+          updateTrack();
           status.textContent = '';
         } else {
           status.textContent = 'Не удалось сохранить настройку. Повторите попытку.';
@@ -268,9 +282,12 @@
       update();
       row.append(element('span', '', name), control);
       body.append(row);
+      if (key === 'music') body.append(currentTrack);
     }
     body.append(status);
+    updateTrack();
     showDialog('Настройки', body, [button('Закрыть', dismissDialog)]);
+    trackUpdateTimer = setInterval(updateTrack, 100);
   }
 
   function editorial({ label, heading, location, prose, chapter, controls }) {
