@@ -2,6 +2,7 @@
   'use strict';
 
   const content = globalThis.GAME_CONTENT;
+  const englishContent = globalThis.GAME_CONTENT_EN;
   const game = globalThis.LetterGame;
   const root = document.getElementById('app');
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -10,8 +11,11 @@
   try {
     storage = window.localStorage;
   } catch {
-    // The Android build uses app-private native storage.
+    // The Android build keeps settings in native storage.
   }
+  const language = globalThis.LetterI18n.createSettings(globalThis.LetterLanguage, storage,
+    navigator.languages?.[0] || navigator.language);
+  let ui = language.strings;
   const audioSettings = globalThis.LetterAudio.createSettings(globalThis.LetterProgress, storage);
   const sound = globalThis.LetterAudio.start(audioSettings.value, content.music || []);
   if (globalThis.LetterProgress) storage = game.nativeStorage(globalThis.LetterProgress, storage);
@@ -20,6 +24,7 @@
   let boards;
   let dialog;
   let priorFocus;
+  let settingsOpener;
   let pageTurn;
   let dismissActiveDialog;
   let trackUpdateTimer;
@@ -53,6 +58,14 @@
 
   function episode() {
     return content.episodes[session.state.episode];
+  }
+
+  function localizedEpisode(chapter) {
+    return language.language === 'en' ? englishContent.scenes[chapter.id] : chapter;
+  }
+
+  function localizedItem(name) {
+    return language.language === 'en' ? englishContent.itemNames[name] : name;
   }
 
   function switchTo(nextView, preserveCues = false) {
@@ -129,10 +142,9 @@
       return;
     }
     const goHome = () => switchTo('home');
-    showDialog('Не удалось сохранить переход',
-      element('p', '', 'Все находки сохранены. Повторите переход или вернитесь в меню.'), [
-        button('Отмена', goHome),
-        button('Повторить', () => {
+    showDialog(ui.transitionError, element('p', '', ui.transitionHelp), [
+        button(ui.cancel, goHome),
+        button(ui.retry, () => {
           if (!inForeground()) return;
           dismissDialog();
           commitCompletion(task);
@@ -172,9 +184,9 @@
       proceed();
       return;
     }
-    showDialog('Не удалось сохранить прогресс', element('p', '', 'Повторите попытку. Прежнее сохранение доступно.'), [
-      button('Отмена', dismissDialog),
-      button('Повторить', () => keepProgress(write, proceed), 'primary')
+    showDialog(ui.progressError, element('p', '', ui.progressHelp), [
+      button(ui.cancel, dismissDialog),
+      button(ui.retry, () => keepProgress(write, proceed), 'primary')
     ]);
   }
 
@@ -186,7 +198,7 @@
     if (priorFocus instanceof HTMLElement) priorFocus.focus();
   }
 
-  function showDialog(title, body, actions, onDismiss = dismissDialog) {
+  function showDialog(title, body, actions, onDismiss = dismissDialog, initialFocus) {
     dismissDialog();
     priorFocus = document.activeElement;
     dialog = element('div', 'backdrop');
@@ -207,7 +219,7 @@
       if (pressedBackdrop && event.target === dialog) onDismiss();
       pressedBackdrop = false;
     });
-    const focusable = panel.querySelectorAll('button:not(:disabled), a[href]');
+    const focusable = panel.querySelectorAll('button:not(:disabled), a[href], select:not(:disabled)');
     dialog.addEventListener('keydown', event => {
       if (event.key !== 'Tab') return;
       const first = focusable[0];
@@ -218,50 +230,64 @@
       }
     });
     root.append(dialog);
-    panel.querySelector('button:not(:disabled)').focus();
+    (initialFocus || panel.querySelector('button:not(:disabled)')).focus();
   }
 
   function confirmRestart() {
-    showDialog('Начать заново?', element('p', '', 'Текущий прогресс будет стёрт.'), [
-      button('Отмена', dismissDialog),
-      button('Начать заново', () => keepProgress(session.restart, () => switchTo('journal')), 'primary')
+    showDialog(ui.restartQuestion, element('p', '', ui.restartWarning), [
+      button(ui.cancel, dismissDialog),
+      button(ui.restart, () => keepProgress(session.restart, () => switchTo('journal')), 'primary')
     ]);
   }
 
   function credits() {
     const artwork = element('ul');
     for (const chapter of content.episodes) {
-      const item = element('li', '', chapter.credit);
+      const item = element('li', '', localizedEpisode(chapter).credit || chapter.credit);
       if (chapter.source) item.append(element('span', 'credit-url', chapter.source));
       artwork.append(item);
     }
-    const note = element('p', '', 'Репродукции из открытой коллекции музея. Письмо и ключ нарисованы для игры.');
+    const note = element('p', '', ui.artworkNote);
     const music = element('ul');
     for (const { title, source, artist } of content.music || []) {
-      const track = element('li', '', `${artist} · «${title}»`);
+      const track = element('li', '', language.language === 'ru' ? `${artist} · «${title}»` : `${artist} · “${title}”`);
       track.append(element('span', 'credit-url', source));
       music.append(track);
     }
-    const license = element('p', '', 'Лицензия музыки · CC BY 4.0');
+    const license = element('p', '', ui.musicLicense);
     license.append(element('span', 'credit-url', 'https://creativecommons.org/licenses/by/4.0/'));
-    const edits = element('p', '', 'Записи обрезаны, выровнены по громкости и преобразованы в Ogg Vorbis. В игре композиции сменяют друг друга плавно.');
+    const edits = element('p', '', ui.musicEdits);
     const source = element('p');
-    source.append(link('Исходный код на GitHub', 'https://github.com/LordDetson/secrets-of-great-art'));
+    source.append(link(ui.source, 'https://github.com/LordDetson/secrets-of-great-art'));
     const body = element('div', 'dialog-content');
-    body.append(element('h3', '', 'Игра с открытым исходным кодом'),
-      element('p', '', 'Исходный код распространяется по лицензии GNU GPL версии 3 или более поздней.'), source,
-      element('h3', '', 'Музыка'), music, license, edits,
-      element('h3', '', 'Иллюстрации'), artwork, note);
-    showDialog('Об игре', body, [button('Закрыть', dismissDialog)]);
+    body.append(element('h3', '', ui.openSource), element('p', '', ui.sourceLicense), source,
+      element('h3', '', ui.music), music, license, edits,
+      element('h3', '', ui.artwork), artwork, note);
+    showDialog(ui.about, body, [button(ui.close, dismissDialog)]);
   }
 
-  function settings() {
+  function feedback() {
+    const address = 'babanin.dima@gmail.com';
+    const route = `mailto:${address}?game-action=`;
+    const locale = `&lang=${language.language}`;
+    const index = session.state.episode;
+    const scene = session.hasSave && Number.isInteger(index) && index >= 0 && index < content.episodes.length
+      ? `&scene=${index + 1}` : '';
+    const body = element('div', 'dialog-content');
+    const actions = element('div', 'feedback-actions');
+    actions.append(link(ui.leaveFeedback, route + 'feedback' + locale, 'button'),
+      link(ui.reportBug, route + 'bug' + locale + scene, 'button'));
+    body.append(actions, element('p', '', ui.mailFallback), element('p', 'feedback-address', address));
+    showDialog(ui.feedback, body, [button(ui.close, dismissDialog)]);
+  }
+
+  function settings(focusLanguage = false) {
     const body = element('div', 'dialog-content');
     const currentTrack = element('p', 'current-track');
     currentTrack.setAttribute('aria-live', 'polite');
     function updateTrack() {
       const track = sound.getCurrentTrack();
-      const text = track ? `${track.title} · ${track.artist}` : 'Музыка не играет';
+      const text = track ? `${track.title} · ${track.artist}` : ui.musicPaused;
       if (currentTrack.textContent !== text) {
         currentTrack.textContent = text;
         currentTrack.classList.toggle('playing', Boolean(track));
@@ -270,13 +296,13 @@
 
     const status = element('p', 'settings-status');
     status.setAttribute('role', 'status');
-    for (const [key, name] of [['music', 'Музыка'], ['effects', 'Звуки']]) {
+    for (const [key, name] of [['music', ui.music], ['effects', ui.effects]]) {
       const row = element('div', 'setting-row');
       const control = button('', toggle, 'audio-switch', name);
       control.setAttribute('role', 'switch');
       function update() {
         const enabled = audioSettings.value[key];
-        control.textContent = enabled ? 'Вкл.' : 'Выкл.';
+        control.textContent = enabled ? ui.on : ui.off;
         control.setAttribute('aria-checked', String(enabled));
       }
       function toggle() {
@@ -286,7 +312,7 @@
           updateTrack();
           status.textContent = '';
         } else {
-          status.textContent = 'Не удалось сохранить настройку. Повторите попытку.';
+          status.textContent = ui.settingsError;
         }
       }
       update();
@@ -294,9 +320,29 @@
       body.append(row);
       if (key === 'music') body.append(currentTrack);
     }
-    body.append(status);
+    const row = element('label', 'setting-row');
+    const select = element('select', 'button language-select');
+    for (const [value, name] of [['auto', ui.automatic], ['ru', 'Русский'], ['en', 'English']]) {
+      const option = element('option', '', name);
+      option.value = value;
+      if (value !== 'auto') option.lang = value;
+      select.append(option);
+    }
+    select.value = language.preference;
+    select.addEventListener('change', () => {
+      if (!language.set(select.value)) {
+        select.value = language.preference;
+        status.textContent = ui.settingsError;
+        return;
+      }
+      render();
+      settingsOpener.focus();
+      settings(true);
+    });
+    row.append(element('span', '', ui.language), select);
+    body.append(row, status);
     updateTrack();
-    showDialog('Настройки', body, [button('Закрыть', dismissDialog)]);
+    showDialog(ui.settings, body, [button(ui.close, dismissDialog)], dismissDialog, focusLanguage ? select : undefined);
     trackUpdateTimer = setInterval(updateTrack, 100);
   }
 
@@ -315,20 +361,22 @@
     const img = element('img');
     img.src = chapter.image;
     img.alt = '';
-    artwork.append(img, element('figcaption', '', chapter.credit));
+    artwork.append(img, element('figcaption', '', localizedEpisode(chapter).credit || chapter.credit));
     section.append(copy, artwork);
     return section;
   }
 
   function home() {
-    const controls = [button(session.hasSave ? 'Продолжить' : 'Начать', start, 'primary')];
-    if (session.hasSave) controls.push(button('Начать заново', confirmRestart));
-    controls.push(button('Настройки', settings), button('Об игре', credits),
-      link('Поддержать автора', 'https://lorddetson.github.io/?lang=ru', 'button'));
+    const text = language.language === 'en' ? englishContent : content;
+    const controls = [button(session.hasSave ? ui.resume : ui.start, start, 'primary')];
+    if (session.hasSave) controls.push(button(ui.restart, confirmRestart));
+    settingsOpener = button(ui.settings, () => settings());
+    controls.push(settingsOpener, button(ui.about, credits), button(ui.feedback, feedback),
+      link(ui.support, `https://lorddetson.github.io/?lang=${language.language}`, 'button'));
     return editorial({
-      label: content.subtitle,
-      heading: content.title,
-      prose: content.intro,
+      label: text.subtitle,
+      heading: text.title,
+      prose: text.intro,
       chapter: content.episodes[0],
       controls
     });
@@ -337,29 +385,31 @@
   function journal() {
     const index = session.state.episode;
     const chapter = Math.floor(index / 10);
-    const location = content.chapters
-      ? `${content.chapters[chapter]} · Сцена ${index % 10 + 1} из 10`
+    const chapters = language.language === 'en' ? englishContent.chapters : content.chapters;
+    const scene = localizedEpisode(episode());
+    const location = chapters
+      ? `${chapters[chapter]} · ${ui.scene(index % 10 + 1)}`
       : '';
     return editorial({
-      label: `Дневник Юли · Глава ${chapter + 1} из ${content.chapters?.length || 1}`,
-      heading: episode().title,
+      label: ui.journal(chapter + 1, chapters?.length || 1),
+      heading: scene.title,
       location,
-      prose: episode().journal,
+      prose: scene.journal,
       chapter: episode(),
       controls: [
-        button(episode().changes ? 'Сравнить картины' : 'Открыть картину', openBoard, 'primary'),
-        button('В меню', () => switchTo('home'))
+        button(episode().changes ? ui.compare : ui.openArtwork, openBoard, 'primary'),
+        button(ui.menu, () => switchTo('home'))
       ]
     });
   }
 
   function epilogue() {
     return editorial({
-      label: 'Эпилог',
-      heading: 'Имя в альбоме',
-      prose: content.epilogue,
+      label: ui.epilogue,
+      heading: ui.epilogueTitle,
+      prose: language.language === 'en' ? englishContent.epilogue : content.epilogue,
       chapter: episode(),
-      controls: [button('В меню', () => switchTo('home'), 'primary'), button('Об игре', credits)]
+      controls: [button(ui.menu, () => switchTo('home'), 'primary'), button(ui.about, credits)]
     });
   }
 
@@ -395,7 +445,7 @@
     }
     const rows = items.map(item => {
       if (existing.has(item.id)) return existing.get(item.id);
-      const row = element('li', 'target-row', item.name);
+      const row = element('li', 'target-row', localizedItem(item.name));
       row.dataset.targetId = item.id;
       return row;
     });
@@ -415,25 +465,28 @@
 
   function board() {
     const chapter = episode();
+    const title = localizedEpisode(chapter).title;
     const compare = Boolean(chapter.changes);
     const allItems = chapter.targets || chapter.changes;
     const panel = element('section', compare ? 'play compare' : 'play');
-    panel.setAttribute('aria-label', chapter.title);
+    panel.setAttribute('aria-label', title);
     const boardGrid = element('div', 'boards');
-    const instructions = element('p', 'instructions');
+    const instructions = element('p', compare ? 'sr-only' : 'instructions');
+    instructions.id = 'board-instructions';
     const progress = element('p', 'progress');
     const targets = compare ? null : element('ul', 'targets');
     const feedback = element('p', 'sr-only');
     feedback.setAttribute('aria-live', 'polite');
-    const hint = button('?', () => boards.hint(game.hintTarget(content, session.state)), 'icon', 'Подсказка');
-    const menu = button('‹', () => switchTo('home'), 'icon', 'В меню');
+    const hint = button('?', () => boards.hint(game.hintTarget(content, session.state)), 'icon', ui.hint);
+    const menu = button('‹', () => switchTo('home'), 'icon', ui.menu);
 
     const canvases = [];
-    for (const label of compare ? ['Оригинал', 'Рабочая копия'] : ['']) {
+    for (const label of compare ? [ui.original, ui.copy] : [title]) {
       const figure = element('figure', 'board');
       const canvas = element('canvas');
       canvas.setAttribute('role', 'img');
-      canvas.setAttribute('aria-label', label || chapter.title);
+      canvas.setAttribute('aria-label', label);
+      canvas.setAttribute('aria-describedby', instructions.id);
       canvases.push(canvas);
       figure.append(canvas);
       boardGrid.append(figure);
@@ -442,16 +495,17 @@
     function showProgress(foundId) {
       const state = session.state;
       const finished = game.isFinished(content, state);
-      progress.textContent = `Найдено ${state.found.length} из ${allItems.length}`;
+      progress.textContent = ui.found(state.found.length, allItems.length);
       if (targets) updateTargets(targets, game.visibleTargets(content, state), foundId, panel);
-      instructions.textContent = finished ? 'Все детали найдены.' : chapter.instructions;
+      const instruction = language.language === 'en' ? englishContent.instructions[chapter.instructions] : chapter.instructions;
+      instructions.textContent = finished ? ui.finished : instruction;
       hint.disabled = finished;
     }
 
     if (compare) {
       const header = element('header', 'compare-top');
       header.append(menu, progress, hint);
-      panel.append(header, boardGrid);
+      panel.append(header, boardGrid, instructions);
     } else {
       const rail = element('aside', 'play-rail');
       const info = element('div', 'rail-info');
@@ -472,7 +526,7 @@
       const match = allItems.find(item => item.id === id);
       keepProgress(() => session.update(changed), () => {
         sound.play('found');
-        feedback.textContent = `Найдено — ${match.name}`;
+        feedback.textContent = ui.foundItem(localizedItem(match.name));
         showProgress(id);
         boards.draw();
         scheduleCompletion();
@@ -480,7 +534,7 @@
     }
 
     boards = globalThis.LetterBoards.createBoards(canvases, chapter, () => session.state.found, onTap, () => {
-      const message = 'Не удалось открыть картину. Вернитесь в меню и откройте её снова.';
+      const message = ui.imageError;
       if (compare) {
         const status = element('p', 'board-error');
         status.setAttribute('role', 'status');
@@ -495,6 +549,9 @@
 
   function render() {
     dismissDialog();
+    ui = language.strings;
+    document.documentElement.lang = language.language;
+    document.title = language.language === 'en' ? englishContent.title : content.title;
     if (boards) {
       boards.dispose();
       boards = null;

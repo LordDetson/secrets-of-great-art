@@ -1,14 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="art.ramoi.letter"
-    android:versionCode="9"
-    android:versionName="2.0.4">
+    android:versionCode="10"
+    android:versionName="2.0.5">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36" />
     <application
         android:allowBackup="false"
         android:enableOnBackInvokedCallback="false"
         android:icon="@drawable/game_icon"
-        android:label="Секреты великого искусства"
+        android:label="@string/app_name"
         android:theme="@android:style/Theme.Material.NoActionBar"
         android:usesCleartextTraffic="false">
         <activity

@@ -6,6 +6,8 @@ import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.content.res.Resources;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.net.Uri;
@@ -37,6 +39,8 @@ public final class GameActivity extends Activity {
     private static final Pattern MUSIC = Pattern.compile("/audio/music/(?:0[1-9]|10)\\.ogg");
     private static final int BACKGROUND = Color.rgb(36, 35, 31);
     private WebView web;
+    private LanguageSettings language;
+    private String versionName;
     private boolean backPending;
 
     @Override
@@ -81,7 +85,10 @@ public final class GameActivity extends Activity {
         final Context app = getApplicationContext();
         final SharedPreferences progress = app.getSharedPreferences("game", MODE_PRIVATE);
         final SharedPreferences audio = app.getSharedPreferences("audio-settings", MODE_PRIVATE);
+        language = LanguageSettings.shared(app.getSharedPreferences("language-settings", MODE_PRIVATE));
+        versionName = installedVersion();
         web.addJavascriptInterface(ProgressStore.shared(progress, audio), "LetterProgress");
+        web.addJavascriptInterface(language, "LetterLanguage");
         web.setWebViewClient(new LocalClient());
         frame.addView(web, new FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
@@ -150,6 +157,7 @@ public final class GameActivity extends Activity {
         if (web != null) {
             ((FrameLayout) web.getParent()).removeView(web);
             web.removeJavascriptInterface("LetterProgress");
+            web.removeJavascriptInterface("LetterLanguage");
             web.destroy();
             web = null;
         }
@@ -182,6 +190,10 @@ public final class GameActivity extends Activity {
             if (ExternalLinks.allows(uri.toString(), request.getMethod(), request.isForMainFrame(),
                     request.hasGesture(), request.isRedirect())) {
                 openInBrowser(uri);
+            } else {
+                final String draft = ExternalLinks.mailDraft(uri.toString(), request.getMethod(),
+                    request.isForMainFrame(), request.hasGesture(), request.isRedirect(), versionName);
+                if (draft != null) openEmailDraft(Uri.parse(draft));
             }
             return true;
         }
@@ -195,7 +207,27 @@ public final class GameActivity extends Activity {
         try {
             startActivity(link);
         } catch (ActivityNotFoundException ignored) {
-            Toast.makeText(this, "Не удалось открыть браузер.", Toast.LENGTH_SHORT).show();
+            showOpenError("Не удалось открыть браузер.", "Could not open a browser.");
+        }
+    }
+
+    private void openEmailDraft(Uri uri) {
+        try {
+            startActivity(new Intent(Intent.ACTION_SENDTO, uri));
+        } catch (ActivityNotFoundException ignored) {
+            showOpenError("Не удалось открыть почтовое приложение.", "Could not open an email app.");
+        }
+    }
+
+    private void showOpenError(String russian, String english) {
+        Toast.makeText(this, language.isRussian() ? russian : english, Toast.LENGTH_SHORT).show();
+    }
+
+    private String installedVersion() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (PackageManager.NameNotFoundException ignored) {
+            return null;
         }
     }
 
@@ -205,11 +237,13 @@ public final class GameActivity extends Activity {
             case "/index.html": return "text/html";
             case "/style.css": return "text/css";
             case "/content.js":
+            case "/content-en.js":
             case "/gallery-content.js":
             case "/game.js":
             case "/board.js":
             case "/props.js":
             case "/audio.js":
+            case "/i18n.js":
             case "/app.js": return "application/javascript";
             case "/art/bedroom.jpg":
             case "/art/flowers.jpg":
@@ -226,6 +260,53 @@ public final class GameActivity extends Activity {
     private static WebResourceResponse unavailable() {
         return new WebResourceResponse("text/plain", "UTF-8", 404, "Not Found",
             Collections.emptyMap(), new ByteArrayInputStream(new byte[0]));
+    }
+
+    public static final class LanguageSettings {
+        private static final String KEY = "language";
+        private static LanguageSettings shared;
+        private final SharedPreferences preferences;
+        private String preference;
+
+        private LanguageSettings(SharedPreferences preferences) {
+            this.preferences = preferences;
+            final String saved = preferences.getString(KEY, "auto");
+            preference = valid(saved) ? saved : "auto";
+        }
+
+        static synchronized LanguageSettings shared(SharedPreferences preferences) {
+            if (shared == null) shared = new LanguageSettings(preferences);
+            return shared;
+        }
+
+        @JavascriptInterface
+        public String deviceLanguage() {
+            final android.os.LocaleList locales = Resources.getSystem().getConfiguration().getLocales();
+            return locales.isEmpty() ? "" : locales.get(0).toLanguageTag();
+        }
+
+        @JavascriptInterface
+        public synchronized String load() {
+            return preference;
+        }
+
+        @JavascriptInterface
+        public synchronized boolean commit(String value) {
+            if (!valid(value) || !preferences.edit().putString(KEY, value).commit()) return false;
+            preference = value;
+            return true;
+        }
+
+        boolean isRussian() {
+            final String selected = load();
+            if (!"auto".equals(selected)) return "ru".equals(selected);
+            final String locale = deviceLanguage();
+            return "ru".equals(locale) || locale.startsWith("ru-");
+        }
+
+        private static boolean valid(String value) {
+            return "auto".equals(value) || "ru".equals(value) || "en".equals(value);
+        }
     }
 
     public static final class ProgressStore {

@@ -114,6 +114,17 @@ async function play(client, url) {
     }
   };
   const focused = () => evaluate('document.activeElement.textContent');
+  const chooseLanguage = value => evaluate(`(() => {
+    const select = document.querySelector('.language-select');
+    select.value = ${JSON.stringify(value)};
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  const feedbackLinks = () => evaluate(`(() => {
+    const links = Array.from(document.querySelectorAll('.feedback-actions a'),
+      link => [link.textContent, link.getAttribute('href')]);
+    const address = document.querySelector('.feedback-address');
+    return [links, address.textContent, getComputedStyle(address).userSelect];
+  })()`);
   const heading = () => evaluate('document.querySelector("h1")?.textContent');
   const progress = () => evaluate('document.querySelector(".progress").textContent');
   const saved = () => evaluate('JSON.parse(localStorage.getItem("mock-native-progress"))');
@@ -202,6 +213,14 @@ async function play(client, url) {
     globalThis.rejectAudioSettingsCommit = false;
     globalThis.rejectDestinationCommit = false;
     globalThis.testCommits = [];
+    globalThis.LetterLanguage = {
+      deviceLanguage: () => 'ru-BY',
+      load: () => localStorage.getItem('mock-native-language'),
+      commit(language) {
+        localStorage.setItem('mock-native-language', language);
+        return true;
+      }
+    };
     globalThis.LetterProgress = {
       load: () => localStorage.getItem('mock-native-progress'),
       loadAudioSettings: () => Number(localStorage.getItem('mock-native-audio') ?? 3),
@@ -229,6 +248,30 @@ async function play(client, url) {
   assert.equal(await evaluate('GAME_CONTENT.episodes.length'), 100);
   assert.equal(await evaluate('GAME_CONTENT.chapters.length'), 10);
   assert.deepEqual(await supportLink(), expectedSupport);
+  const recipient = 'mailto:babanin.dima@gmail.com?game-action=';
+  await click('Обратная связь');
+  assert.deepEqual(await feedbackLinks(), [[
+    ['Оставить отзыв', recipient + 'feedback&lang=ru'], ['Сообщить об ошибке', recipient + 'bug&lang=ru']
+  ], 'babanin.dima@gmail.com', 'text']);
+  await click('Закрыть');
+  await click('Настройки');
+  await chooseLanguage('en');
+  assert.equal(await heading(), 'Secrets of Great Art');
+  assert.equal(await evaluate('document.documentElement.lang'), 'en');
+  assert.equal(await evaluate('document.activeElement === document.querySelector(".language-select")'), true);
+  await tab();
+  assert.equal(await focused(), 'Close');
+  await tab();
+  assert.equal(await evaluate('document.activeElement.getAttribute("aria-label")'), 'Music');
+  await evaluate('leaveForHome()');
+  assert.equal(await focused(), 'Settings');
+  assert.deepEqual(await supportLink(), ['Support the author', 'https://lorddetson.github.io/?lang=en', false, true, true]);
+  await call('Page.reload');
+  await sleepUntil(async () => (await heading()) === 'Secrets of Great Art');
+  await click('Settings');
+  await chooseLanguage('auto');
+  await click('Закрыть');
+  assert.equal(await heading(), 'Секреты великого искусства');
   await evaluate(`Array.from(document.querySelectorAll('button')).find(button => button.textContent === 'Об игре').focus()`);
   await click('Об игре');
   await verifyAboutLink();
@@ -443,7 +486,9 @@ async function play(client, url) {
           && canvases.length === 2 && canvases[0].right < canvases[1].left
           && document.querySelectorAll('.board figcaption').length === 0
           && document.querySelector('canvas[aria-label="Оригинал"]') !== null
-          && document.querySelector('canvas[aria-label="Рабочая копия"]') !== null;
+          && document.querySelector('canvas[aria-label="Рабочая копия"]') !== null
+          && document.getElementById(document.querySelector('canvas').getAttribute('aria-describedby'))
+            .textContent === GAME_CONTENT.episodes[2].instructions;
       }
       const rail = document.querySelector('.play-rail').getBoundingClientRect();
       return !document.querySelector('.play h1') && !hint.closest('.rail-info')
@@ -616,8 +661,35 @@ async function play(client, url) {
   await click('Закрыть');
   assert.equal((await saved()).episode, 99);
   await loadHome();
+  await call('Emulation.setDeviceMetricsOverride', { width: 560, height: 260, deviceScaleFactor: 2, mobile: true });
+  const compactHome = await evaluate(`(() => {
+    const actions = document.querySelector('.home .editorial-actions');
+    const bounds = Array.from(actions.children, child => child.getBoundingClientRect());
+    return {
+      count: bounds.length,
+      rows: new Set(bounds.map(rect => rect.top)).size,
+      visible: bounds.every(rect => rect.width >= 48 && rect.height >= 48
+        && rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0 && rect.bottom <= innerHeight)
+    };
+  })()`);
+  assert.deepEqual(compactHome, { count: 6, rows: 3, visible: true }, 'saved Russian home at 560 × 260');
   await call('Emulation.setDeviceMetricsOverride', { width: 520, height: 270, deviceScaleFactor: 2, mobile: true });
   assert.deepEqual(await supportLink(), expectedSupport);
+  await click('Настройки');
+  await chooseLanguage('en');
+  assert.ok(await evaluate(`(() => {
+    const control = document.querySelector('.language-select').getBoundingClientRect();
+    return control.height >= 48 && control.top >= 0 && control.bottom <= innerHeight;
+  })()`));
+  await click('Close');
+  await click('Feedback');
+  assert.deepEqual(await feedbackLinks(), [[
+    ['Leave feedback', recipient + 'feedback&lang=en'], ['Report a bug', recipient + 'bug&lang=en&scene=100']
+  ], 'babanin.dima@gmail.com', 'text']);
+  await click('Close');
+  await click('Settings');
+  await chooseLanguage('auto');
+  await click('Закрыть');
   await call('Emulation.setDeviceMetricsOverride', { width: 780, height: 350, deviceScaleFactor: 2, mobile: true });
   await click('Продолжить');
   assert.equal(await heading(), 'Имя в альбоме');

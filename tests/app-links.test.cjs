@@ -4,13 +4,17 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 
 const app = fs.readFileSync(require.resolve('../app/src/main/assets/app.js'), 'utf8');
+const path = require('node:path');
 
-function renderHome(hasSave) {
-  const document = { addEventListener() {} };
+function renderHome(hasSave, {
+  locale = 'ru-RU', nativeLocale, preferences = new Map(), episode = 0, rejectLanguage = false, screen = 'epilogue'
+} = {}) {
+  const document = { addEventListener() {}, documentElement: {} };
   class Element {
     children = [];
     attributes = {};
     events = {};
+    dataset = {};
     classList = { toggle() {} };
 
     constructor(tag) { this.tag = tag; }
@@ -19,32 +23,93 @@ function renderHome(hasSave) {
     focus() { document.activeElement = this; }
     click() { this.events.click(); }
     append(...children) { this.children.push(...children); }
-    replaceChildren() { this.children = []; }
+    replaceChildren(...children) { this.children = children; }
     remove() { root.children.splice(root.children.indexOf(this), 1); }
     descendants() { return this.children.flatMap(child => [child, ...child.descendants()]); }
     querySelectorAll(selector) {
-      return this.descendants().filter(node => node.tag === 'button' && !node.disabled
-        || selector.includes('a[href]') && node.tag === 'a' && node.attributes.href);
+      return this.descendants().filter(node => selector.includes('button') && node.tag === 'button' && !node.disabled
+        || selector.includes('a[href]') && node.tag === 'a' && node.attributes.href
+        || selector.includes('select') && node.tag === 'select');
     }
     querySelector(selector) { return this.querySelectorAll(selector)[0]; }
   }
   const root = new Element('main');
   document.createElement = tag => new Element(tag);
   document.getElementById = () => root;
+  let state = { episode, screen, found: [] };
+  const bridge = nativeLocale === undefined ? undefined : {
+    deviceLanguage: () => nativeLocale,
+    load: () => preferences.get('language') ?? null,
+    commit(language) {
+      if (rejectLanguage) return false;
+      preferences.set('language', language);
+      return true;
+    }
+  };
+  const audio = { music: false, effects: true };
+  const items = [{ id: 'key', name: 'Ключ' }];
+  const episodes = Array.from({ length: 100 }, (_, i) => ({ id: 'scene-' + i, credit: 'Artwork credit' }));
+  Object.assign(episodes[0], { targets: items, instructions: 'Найдите ключ' });
+  Object.assign(episodes[1], { changes: items, instructions: 'Найдите отличие' });
+  let simulateFind;
+  let simulateImageError;
+  let progressWrites = 0;
   const context = vm.createContext({
     document, HTMLElement: Element, setInterval() {}, clearInterval,
-    window: { matchMedia: () => ({ matches: true }), addEventListener() {} },
-    GAME_CONTENT: { episodes: [{ credit: 'Artwork credit' }] },
-    LetterGame: { createSession: () => ({
-      hasSave, state: { episode: 0, screen: 'epilogue' }, update: () => true
-    }) },
+    navigator: { languages: [locale, 'ru-RU'], language: locale },
+    window: {
+      matchMedia: () => ({ matches: true }), addEventListener() {},
+      localStorage: {
+        getItem: key => preferences.get(key) ?? null,
+        setItem: (key, value) => preferences.set(key, value)
+      }
+    },
+    LetterLanguage: bridge,
+    GAME_CONTENT: {
+      title: 'Секреты великого искусства', chapters: ['Русская глава'],
+      episodes
+    },
+    GAME_CONTENT_EN: {
+      title: 'Secrets of Great Art', chapters: ['English chapter'],
+      scenes: {
+        'scene-0': { title: 'English journal title', journal: ['English prose'], credit: 'English art' },
+        'scene-1': { title: 'English comparison title' }
+      },
+      instructions: { 'Найдите ключ': 'Find the key', 'Найдите отличие': 'Find the difference' },
+      itemNames: { 'Ключ': 'Key' }
+    },
+    LetterGame: {
+      createSession: () => ({
+        hasSave,
+        get state() { return state; },
+        update(next) { state = next; progressWrites++; return true; }
+      }),
+      openEpisode: previous => ({ ...previous, screen: 'board' }),
+      isFinished: () => false,
+      visibleTargets: (_, current) => items.filter(item => !current.found.includes(item.id)),
+      findTarget: (_, current) => ({ ...current, found: ['key'] })
+    },
+    LetterBoards: {
+      createBoards(_, chapter, _found, onTap, onError) {
+        assert.equal(chapter, episodes[state.episode]);
+        simulateFind = onTap;
+        simulateImageError = onError;
+        return { draw() {} };
+      }
+    },
     LetterAudio: {
-      createSettings: () => ({ value: { music: true, effects: true } }),
-      start: () => ({ clearPending() {}, getCurrentTrack: () => null })
+      createSettings: () => ({ value: audio }),
+      start: () => ({ clearPending() {}, play() {}, getCurrentTrack: () => null })
     }
   });
+  const i18nPath = path.join(__dirname, '../app/src/main/assets/i18n.js');
+  if (fs.existsSync(i18nPath)) vm.runInContext(fs.readFileSync(i18nPath, 'utf8'), context);
   vm.runInContext(app, context);
-  return { root, document, back: context.leaveForHome };
+  return {
+    root, document, back: context.leaveForHome, audio, get state() { return state; },
+    progressWrites: () => progressWrites, find: () => simulateFind(), imageError: () => simulateImageError(),
+    byText: label => root.descendants().find(node => node.textContent === label)
+  };
 }
 
 for (const hasSave of [false, true]) {
@@ -112,3 +177,114 @@ for (const view of ['home', 'epilogue']) {
     assert.equal(root.children.length, 1);
   });
 }
+
+test('the first phone locale selects the game language and only Russian locales default to Russian', () => {
+  for (const [locale, nativeLocale, expected] of [
+    ['ru-BY', undefined, 'ru'], ['en-US', undefined, 'en'], ['de-DE', undefined, 'en'],
+    ['en-GB', 'ru-Cyrl-KZ', 'ru'], ['ru-RU', 'fr-FR', 'en']
+  ]) {
+    const { document, byText } = renderHome(true, { locale, nativeLocale });
+    assert.equal(document.documentElement.lang, expected, JSON.stringify({ locale, nativeLocale }));
+    assert.equal(document.title, expected === 'ru' ? 'Секреты великого искусства' : 'Secrets of Great Art');
+    const support = byText(expected === 'ru' ? 'Поддержать автора' : 'Support the author');
+    assert.equal(support.attributes.href, `https://lorddetson.github.io/?lang=${expected}`);
+  }
+});
+
+for (const nativeLocale of [undefined, 'ru-BY']) {
+  test(`Settings persists a language override across launches (${nativeLocale ? 'native' : 'web'})`, () => {
+    const preferences = new Map();
+    const open = () => renderHome(true, { preferences, nativeLocale });
+    const { root, document, back, audio, state, progressWrites, byText } = open();
+    const opener = byText('Настройки');
+    opener.focus();
+    opener.click();
+    let language = root.children.at(-1).querySelector('select');
+    assert.ok(language, 'Settings must show a language control');
+    language.value = 'en';
+    language.events.change();
+    assert.equal(document.documentElement.lang, 'en');
+    language = root.children.at(-1).querySelector('select');
+    assert.equal(language.value, 'en');
+    assert.equal(document.activeElement, language);
+    assert.deepEqual(audio, { music: false, effects: true });
+    assert.equal(state.episode, 0);
+    assert.equal(progressWrites(), 0);
+    assert.equal(back(), true);
+    assert.equal(document.activeElement, byText('Settings'));
+    assert.notEqual(document.activeElement, opener);
+    assert.ok(byText('Continue'));
+    const reopened = open();
+    assert.equal(reopened.document.documentElement.lang, 'en');
+    reopened.byText('Settings').click();
+    language = reopened.root.children.at(-1).querySelector('select');
+    language.value = 'auto';
+    language.events.change();
+    assert.equal(open().document.documentElement.lang, 'ru');
+  });
+}
+
+test('a failed native language write keeps the active language and announces the error', () => {
+  const { root, document, byText } = renderHome(false, { nativeLocale: 'ru-RU', rejectLanguage: true });
+  byText('Настройки').click();
+  const language = root.children.at(-1).querySelector('select');
+  assert.ok(language, 'Settings must show a language control');
+  language.value = 'en';
+  language.events.change();
+  assert.equal(document.documentElement.lang, 'ru');
+  assert.equal(language.value, 'auto');
+  assert.ok(root.descendants().some(node =>
+    node.attributes.role === 'status' && node.textContent.startsWith('Не удалось сохранить')));
+});
+
+test('Feedback routes only preset drafts, with valid durable scene context only for bug reports', () => {
+  const address = 'babanin.dima@gmail.com';
+  const prefix = 'mailto:' + address;
+  for (const [hasSave, episode, locale, expectedScene] of [
+    [false, 0, 'en', ''], [true, 0, 'en', '&scene=1'], [true, 99, 'ru', '&scene=100'],
+    [true, -1, 'en', ''], [true, 100, 'en', ''], [true, 2.5, 'en', '']
+  ]) {
+    const { root, document, byText, back } = renderHome(hasSave, { episode, locale });
+    const opener = byText(locale === 'ru' ? 'Обратная связь' : 'Feedback');
+    assert.ok(opener, 'Home must offer Feedback');
+    opener.focus();
+    opener.click();
+    const dialog = root.children.at(-1);
+    assert.ok(dialog.descendants().some(node => node.textContent === address));
+    const [feedback, bug] = dialog.descendants().filter(node => node.tag === 'a');
+    assert.equal(feedback.textContent, locale === 'ru' ? 'Оставить отзыв' : 'Leave feedback');
+    assert.equal(bug.textContent, locale === 'ru' ? 'Сообщить об ошибке' : 'Report a bug');
+    assert.equal(feedback.attributes.href, `${prefix}?game-action=feedback&lang=${locale}`);
+    assert.equal(bug.attributes.href, `${prefix}?game-action=bug&lang=${locale}${expectedScene}`);
+    assert.equal(back(), true);
+    assert.equal(document.activeElement, opener);
+  }
+});
+
+test('English journal, search board, and found announcements use display strings while preserving target IDs', () => {
+  const game = renderHome(true, { locale: 'en', screen: 'journal' });
+  game.byText('Continue').click();
+  for (const text of ['English journal title', 'English prose', 'English art', 'English chapter · Scene 1 of 10']) {
+    assert.ok(game.byText(text), text);
+  }
+  game.byText('Open painting').click();
+  assert.ok(game.byText('Find the key'));
+  assert.ok(game.byText('Key'));
+  assert.ok(game.byText('Found 0 of 1'));
+  game.find();
+  assert.ok(game.byText('Found 1 of 1'));
+  assert.ok(game.byText('Found — Key'));
+  assert.deepEqual(Array.from(game.state.found), ['key']);
+});
+
+test('English comparison describes both artwork canvases and announces artwork failures', () => {
+  const game = renderHome(true, { locale: 'en', screen: 'board', episode: 1 });
+  game.byText('Continue').click();
+  const canvases = game.root.descendants().filter(node => node.tag === 'canvas');
+  assert.deepEqual(canvases.map(canvas => canvas.attributes['aria-label']), ['Original', 'Working copy']);
+  const instructions = game.byText('Find the difference');
+  assert.ok(instructions);
+  assert.ok(canvases.every(canvas => canvas.attributes['aria-describedby'] === instructions.id));
+  game.imageError();
+  assert.equal(game.byText('Could not open the painting. Return to the menu and open it again.').attributes.role, 'status');
+});
